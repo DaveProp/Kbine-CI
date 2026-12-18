@@ -151,7 +151,7 @@ input[type=tel],input[type=number],input[type=text]{width:100%;font:inherit;padd
 .mo-top .m b{overflow-wrap:anywhere}.mo-top .m span{color:var(--muted);font-size:.78rem}
 .mo-tot{font-family:var(--font-display);font-weight:800;font-size:1.05rem;white-space:nowrap}
 .mo-b{display:inline-block;padding:3px 12px;border-radius:999px;font-weight:800;font-size:.78rem;justify-self:start}
-.mo-b.s1{background:var(--orange-soft);color:#9a5200}.mo-b.s2{background:#e3eefb;color:#1b5fa8}.mo-b.s3{background:var(--green-soft);color:#146b2e}.mo-b.sx{background:#fbe9e7;color:var(--danger)}
+.mo-b.s1{background:var(--orange-soft);color:#9a5200}.mo-b.s2,.mo-b.s3{background:var(--green-soft);color:#146b2e}.mo-b.sx{background:#fbe9e7;color:var(--danger)}
 .mo-d{margin:0;color:var(--muted);font-size:.86rem}
 .mo-can{background:#fbe9e7;color:var(--danger);border-radius:10px;padding:8px 12px;font-weight:700;font-size:.86rem}
 .mo-warn{background:var(--orange-soft);color:#7a4300;border-radius:10px;padding:8px 12px;font-size:.82rem}
@@ -205,6 +205,15 @@ input[type=tel],input[type=number],input[type=text]{width:100%;font:inherit;padd
 
 .install{display:none;margin:0 0 12px;padding:12px 14px;border-radius:14px;background:var(--orange-soft);border:1px solid var(--orange);align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .install.show{display:flex}
+.resume{display:none;margin:0 0 12px;padding:12px 14px;border-radius:14px;background:var(--orange-soft);border:2px solid var(--orange);align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.resume.show{display:flex}
+.resume b{font-family:var(--font-display);display:block}
+.resume .rs{font-size:.84rem;color:var(--muted);display:block;margin-top:2px}
+.resume .row{display:flex;gap:8px;align-items:center}
+.resume .no{border:0;background:none;color:var(--muted);font:inherit;cursor:pointer;padding:8px;font-size:1.1rem;line-height:1}
+.mo-draft{border:2px solid var(--orange);background:var(--orange-soft);border-radius:14px;padding:12px 14px;margin:0 0 12px;display:grid;gap:8px}
+.mo-draft b{font-family:var(--font-display)}
+.mo-draft span{font-size:.84rem;color:var(--muted)}
 .install b{font-family:var(--font-display)}
 .install .row{display:flex;gap:8px}
 .install .no{border:0;background:none;color:var(--muted);font:inherit;cursor:pointer;padding:8px}
@@ -327,6 +336,10 @@ input[type=tel],input[type=number],input[type=text]{width:100%;font:inherit;padd
     <div><b>Installer K-Bine CI</b><br><span class="note" id="installNote">Ajoutez l'application sur votre écran d'accueil.</span></div>
     <div class="row"><button type="button" class="btn" id="installBtn">Installer</button><button type="button" class="no" id="installNo">Plus tard</button></div>
   </div>
+  <div class="resume" id="resume" role="region" aria-label="Commande en cours">
+    <div><b id="resT"></b><span class="rs" id="resS"></span></div>
+    <div class="row"><button type="button" class="btn" id="resGo">Reprendre</button><button type="button" class="no" id="resNo" aria-label="Masquer">&#10005;</button></div>
+  </div>
   <nav id="tabs" role="tablist" aria-label="Catégories"></nav>
   <main id="view"></main>
 
@@ -377,8 +390,6 @@ input[type=tel],input[type=number],input[type=text]{width:100%;font:inherit;padd
     </div>
     <p class="err" id="err" hidden></p>
     <div class="dnbox" id="doneBox" hidden><span class="ok">&#10003;</span><b>Paiement déclaré</b><span class="note" id="doneNote"></span><span class="note" id="saveNote"></span></div>
-    <button type="button" class="btn ok" id="shareBtn" hidden>Envoyer la capture + la facture (image) sur WhatsApp</button>
-    <p class="note" id="shareNote" hidden></p>
     <a class="btn ok" id="send" href="#" target="_blank" rel="noopener" hidden>Envoyer la facture à K-Bine CI sur WhatsApp</a>
     <button type="button" class="btn alt" id="trackBtn" hidden>Suivre ma commande</button>
     <p class="note" id="foot" hidden>Joignez la capture du reçu Wave dans la conversation WhatsApp.</p>
@@ -475,8 +486,8 @@ function loadRemote(){
     if(!cart.length && $("sheet").hidden) renderView();
   }).catch(function(){});
 }
-function postOrder(row){
-  function post(r){return dbFetch("/rest/v1/orders",{method:"POST",headers:{"Content-Type":"application/json",Prefer:"return=minimal"},body:JSON.stringify(r)})}
+function postOrder(row,keep){
+  function post(r){return dbFetch("/rest/v1/orders",{method:"POST",keepalive:!!keep,headers:{"Content-Type":"application/json",Prefer:"return=minimal"},body:JSON.stringify(r)})}
   return post(row).catch(function(e){
     /* Colonne customer_name pas encore créée dans la base : on enregistre quand même la commande, avec le nom dans la note */
     if(/customer_name/.test(String(e&&e.message))){
@@ -514,6 +525,57 @@ function saveOrder(){
     .catch(function(e){orderSaved=false;uploadErr=String(e&&e.message||e);return false});
 }
 
+/* ===== Commande non finalisée : enregistrée dès le clic sur « Payer avec Wave » (le client peut ne jamais déclarer son paiement) ===== */
+var pendSent = {}, pendBusy = {};
+function savePending(){
+  var l = cart[0], ref = orderRef;
+  if(!DB || !l || !ref || pendSent[ref] || pendBusy[ref]) return;
+  pendBusy[ref] = 1;
+  var tf = l.kind==="tf";
+  var row = {
+    ref:ref+"-P", kind:tf?"tf":"sub", operator:l.op, category:l.cat||null, item_id:tf?null:l.key,
+    customer_name:nameClean(), item_name:l.name, note:l.note||null, phone:cleanNum($("num").value), dest_phone:tf?cleanNum(l.dest):null,
+    email:$("email").value.trim()||null, amount:l.price===null?0:l.price, fee:l.fee||0, total:total(),
+    receipt_path:null, status:"awaiting_proof"
+  };
+  postOrder(row,true).then(function(){pendSent[ref]=1;draftSave()},function(){}).then(function(){delete pendBusy[ref]});
+}
+/* ===== Commande en cours : sauvegardée sur l'appareil pour pouvoir la reprendre si la page est quittée ===== */
+var DRAFT_KEY = "kb_draft", DRAFT_TTL = 48*3600*1000, resumeOn = false;
+function draftSave(){
+  try{
+    var l = cart[0];
+    if(!l || paid){ localStorage.removeItem(DRAFT_KEY); return }
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({v:1,t:Date.now(),line:l,ref:orderRef,date:orderDate,payClicked:payClicked,pend:!!pendSent[orderRef],
+      name:$("cname").value,num:$("num").value,email:$("email").value,pc:payChoice}));
+  }catch(e){}
+}
+function draftClear(){try{localStorage.removeItem(DRAFT_KEY)}catch(e){}}
+function draftLoad(){
+  try{
+    var d = JSON.parse(localStorage.getItem(DRAFT_KEY)||"null");
+    if(!d) return null;
+    if(!d.line || !d.ref || !(Date.now()-d.t < DRAFT_TTL)){ draftClear(); return null }
+    return d;
+  }catch(e){return null}
+}
+function draftRestore(d){
+  cart = [d.line]; cart[0].qty = 1;
+  orderRef = d.ref; orderDate = d.date||""; payClicked = !!d.payClicked; paid = false; orderSaved = false; resetShot();
+  if(d.pend) pendSent[d.ref] = 1;
+  if(d.pc && PAYMENTS.indexOf(d.pc)>=0) payChoice = d.pc;
+  $("cname").value = d.name||""; $("num").value = d.num||""; $("email").value = d.email||"";
+  updateBar();
+}
+function paintResume(){
+  var b = $("resume"), l = cart[0];
+  if(!(resumeOn && l && !paid && $("sheet").hidden)){ b.classList.remove("show"); return }
+  $("resT").textContent = payClicked ? "Paiement en cours : finalisez votre commande" : "Vous avez une commande en cours";
+  $("resS").textContent = l.name+" · "+fmt(total())+(payClicked?" · ajoutez la capture de votre paiement Wave pour la valider.":"");
+  $("resGo").textContent = payClicked ? "Terminer ma commande" : "Reprendre";
+  b.classList.add("show");
+}
+
 var SHOT_MAX = 10*1024*1024;
 function shotValid(){return !!shot && /^image\//.test(shot.type||"") && shot.size>0 && shot.size<=SHOT_MAX}
 function shotError(file){
@@ -523,9 +585,7 @@ function shotError(file){
   if(f.size>SHOT_MAX) return "Image trop lourde (10 Mo maximum).";
   return "";
 }
-var shareFiles = null;
 function resetShot(){
-  shareFiles = null;
   if(shotUrl){try{URL.revokeObjectURL(shotUrl)}catch(e){}}
   shotUrl = ""; shot = null;
   var i=$("shot"); if(i) i.value="";
@@ -658,9 +718,10 @@ function localBack(){
   renderTabs();renderView();window.scrollTo(0,0);
 }
 function goBack(){if(navOK&&idx>0){history.back()}else{localBack()}}
-function openSheet(){sheetStep=paid?3:1;renderCart();$("sheet").hidden=false;sheetBase=idx;pushNav()}
+function openSheet(){sheetStep=paid?3:((payClicked&&!orderError())?2:1);resumeOn=false;renderCart();$("sheet").hidden=false;paintResume();sheetBase=idx;pushNav()}
 function closeSheet(){
   if($("sheet").hidden)return;
+  setTimeout(paintResume,0);
   var n=idx-sheetBase;
   if(navOK&&n>0){history.go(-n)}else{$("sheet").hidden=true}
 }
@@ -748,6 +809,7 @@ function addLine(l,msg){
   l.qty = 1; cart = [l]; payClicked = false; paid = false; orderSaved = false; resetShot();
   orderRef = newRef();
   orderDate = new Date().toLocaleString("fr-FR",{dateStyle:"short",timeStyle:"short"});
+  resumeOn = false; draftSave();
   updateBar();
   toast(prev && prev.key!==l.key ? "Choix remplacé" : (msg||"Forfait choisi"));
   openSheet();
@@ -759,6 +821,7 @@ function updateBar(){
   $("barTotal").textContent = fmt(total());
   $("barCount").textContent = n? n+(n>1?" articles":" article") : "Panier vide";
   $("openCart").classList.toggle("off", !n);
+  paintResume();
 }
 function wa(x){return String(x==null?"":x).replace(/[*_~`]/g,"")}
 function invoiceSections(){
@@ -833,9 +896,6 @@ function renderSteps(){
   $("doneBox").hidden = !(has && st===3 && paid);
   var ready = has && st===3 && paid && numOk && shotOk;
   $("send").hidden = !ready;
-  var shOk = ready && !!shareFiles;
-  $("shareBtn").hidden = !shOk; $("shareNote").hidden = !shOk;
-  $("shareNote").textContent = "Appuyez sur le bouton vert, choisissez WhatsApp, puis le contact K-Bine CI ("+PHONE_SHOWN+") : la capture de votre paiement et la facture partent ensemble. Sinon, utilisez le lien ci-dessous.";
   $("doneNote").textContent = "Dernière étape : 1) appuyez sur « Envoyer la facture à K-Bine CI sur WhatsApp » : WhatsApp s'ouvre directement sur le numéro K-Bine CI ("+PHONE_SHOWN+"), puis appuyez sur Envoyer. 2) Dans la conversation, appuyez sur le trombone (ou +), puis Galerie, et choisissez la capture de votre paiement. Votre forfait est livré dès que votre paiement est vérifié.";
   $("foot").textContent = "Après la facture, joignez la capture du reçu Wave dans la conversation WhatsApp (trombone, puis Galerie).";
   $("trackBtn").hidden = !(has && st===3 && paid);
@@ -860,16 +920,14 @@ function buildLink(){
 /* ===== Mes commandes : suivi de l'état des commandes ===== */
 var MO_KEY="kb_orders", moBusy=false, moMsg="", moGoFlag=false;
 var MO_STAGES=[
-  {t:"Commande reçue",d:"Votre paiement est déclaré. K-Bine CI est en train de le vérifier."},
-  {t:"Paiement vérifié",d:"Votre paiement est confirmé. Votre forfait est en cours de livraison."},
+  {t:"Commande reçue",d:"Votre paiement est déclaré. K-Bine CI le vérifie, puis livre votre forfait."},
   {t:"Forfait livré",d:"Votre forfait a été livré. Merci pour votre confiance."}];
 function moLoad(){try{var a=JSON.parse(localStorage.getItem(MO_KEY)||"[]");return Array.isArray(a)?a:[]}catch(e){return []}}
 function moSave(a){try{a.sort(function(x,y){return String(y.date).localeCompare(String(x.date))});localStorage.setItem(MO_KEY,JSON.stringify(a.slice(0,50)))}catch(e){}}
 function moStage(st){
   var x=String(st||"").toLowerCase();
   if(/reject|refus|cancel|annul|fail|[eé]chou/.test(x)) return -1;
-  if(/deliver|livr|complet|termin|done/.test(x)) return 3;
-  if(/verif|v[ée]rifi|confirm|valid/.test(x)) return 2;
+  if(/deliver|livr|complet|termin|done/.test(x)) return 2;
   return 1;
 }
 function moRemember(){
@@ -883,6 +941,7 @@ function moMark(ref){var a=moLoad();a.forEach(function(o){if(o.ref===ref)o.synce
 function moMerge(rows,phone,email){
   var a=moLoad();
   (rows||[]).forEach(function(r){
+    if(r.status==="awaiting_proof"||/-P$/.test(String(r.ref||""))) return;
     var f=null; a.forEach(function(o){if(o.ref===r.ref)f=o});
     if(f){f.status=r.status; f.synced=true; if(r.total!=null)f.total=r.total}
     else a.push({ref:r.ref,item:r.item_name,total:r.total,op:r.operator,phone:phone,email:email,date:r.created_at||new Date().toISOString(),status:r.status,synced:true});
@@ -895,16 +954,20 @@ function moCard(o){
   var wa="https://wa.me/"+PHONE_INTL+"?text="+encodeURIComponent("Bonjour K-Bine CI, où en est ma commande "+o.ref+" ("+o.item+") ?");
   return '<article class="mo-card"><div class="mo-top">'+(IMG[o.op]?'<img src="'+IMG[o.op]+'" alt="">':'')+
     '<div class="m"><b>'+esc(o.item||"Commande")+'</b><span>Réf. '+esc(o.ref)+' · '+esc(moDate(o.date))+'</span></div><span class="mo-tot">'+esc(fmt(o.total||0))+'</span></div>'+
-    '<span class="mo-b '+(cx?"sx":"s"+st)+'">'+(cx?"Refusée":(st===1?"Reçue, en vérification":(st===2?"Paiement vérifié":"Livrée")))+'</span>'+
+    '<span class="mo-b '+(cx?"sx":"s"+st)+'">'+(cx?"Refusée":(st===1?"En cours de traitement":"Livrée"))+'</span>'+
     (cx?'<div class="mo-can">Cette commande a été refusée (paiement non confirmé ou erreur sur le numéro). Contactez-nous sur WhatsApp, nous allons vous aider.</div>'
-       :stepperHTML(["Reçue","Vérifié","Livrée"],st===3?4:st)+'<p class="mo-d">'+esc(MO_STAGES[st-1].d)+'</p>')+
+       :stepperHTML(["Reçue","Livrée"],st===2?3:st)+'<p class="mo-d">'+esc(MO_STAGES[st-1].d)+'</p>')+
     (o.synced===false&&DB?'<div class="mo-warn">Cette commande n’a pas pu être enregistrée en ligne : envoyez-la bien sur WhatsApp pour qu’elle soit traitée.</div>':'')+
     '<div class="mo-acts"><button type="button" class="qbtn" data-moinv="'+esc(o.ref)+'">Télécharger ma facture</button>'+
     '<a class="mo-wa" href="'+esc(wa)+'" target="_blank" rel="noopener">Une question ? WhatsApp</a></div></article>';
 }
+function moDraftHTML(){
+  var l=cart[0]; if(!l||paid) return "";
+  return '<div class="mo-draft"><div><b>Commande non terminée</b><br><span>'+esc(l.name)+' · '+esc(fmt(total()))+(payClicked?' · paiement Wave lancé : ajoutez la capture pour valider.':'')+'</span></div><button type="button" class="btn" id="moResume">'+(payClicked?'Terminer ma commande':'Reprendre ma commande')+'</button></div>';
+}
 function moListHTML(){
   var a=moLoad();
-  return a.length?a.map(moCard).join(""):'<div class="mo-empty"><b>Aucune commande sur cet appareil</b><span>Passez une commande : elle apparaîtra ici avec son état. Vous avez commandé depuis un autre téléphone ? Retrouvez vos commandes ci-dessous.</span></div>';
+  return moDraftHTML()+(a.length?a.map(moCard).join(""):'<div class="mo-empty"><b>Aucune commande sur cet appareil</b><span>Passez une commande : elle apparaîtra ici avec son état. Vous avez commandé depuis un autre téléphone ? Retrouvez vos commandes ci-dessous.</span></div>');
 }
 function ordersHTML(){
   return '<div class="mo-hd"><div><h2 style="margin:0">Mes commandes</h2><p class="sub" style="margin:2px 0 0">Suivez l’état de vos commandes.</p></div><button type="button" class="qbtn" id="moRefresh">Actualiser</button></div>'+
@@ -960,7 +1023,7 @@ function moSections(o){
   if(o.note) od.push(["Contenu et durée",o.note]);
   var am=[];
   if(o.price!=null&&o.price!==undefined&&!isNaN(o.price)){am.push([tf?"Montant transféré":"Prix du forfait",fmt(o.price)]);am.push(["Frais de service",fmt(o.fee||0)])}
-  var py=[["Mode de paiement","Wave"],["Statut",cx<0?"Refusée":(cx===3?"Livrée":(cx===2?"Paiement vérifié, livraison en cours":"Payé (déclaré), en traitement"))]];
+  var py=[["Mode de paiement","Wave"],["Statut",cx<0?"Refusée":(cx===2?"Livrée":"Payé (déclaré), en traitement")]];
   var out=[{title:"Client",rows:cl},{title:"Détails de la commande",rows:od}];
   if(am.length) out.push({title:"Montant",rows:am});
   out.push({title:"Paiement",rows:py}); return out;
@@ -1085,7 +1148,7 @@ document.addEventListener("click",function(e){
     showErr("tfErr","");
     addLine({key:"tf-"+tfOp+"-"+n+"-"+a,name:"Transfert d'unité vers "+OPNAME[tfOp],detail:n+" · ",kind:"tf",op:tfOp,dest:n,price:a,fee:Math.ceil(a*TRANSFER_RATE)},"Transfert validé");
     $("tfAmt").value="";return}
-  if(t.id==="wavePay"){ if(orderError()){e.preventDefault();return} payClicked=true; setTimeout(renderSteps,0); return }
+  if(t.id==="wavePay"){ if(orderError()){e.preventDefault();return} payClicked=true; draftSave(); savePending(); setTimeout(renderSteps,0); return }
   if(t.id==="trackBtn"){ openOrders(); return }
   if(t.id==="moRefresh"){ moRefresh(true); return }
   if(t.dataset.moinv){ moDownload(t.dataset.moinv); return }
@@ -1099,25 +1162,20 @@ document.addEventListener("click",function(e){
       if(d.indexOf("?confirm:")===0){ if(!window.confirm(d.slice(9))){paying=false;renderSteps();return} d="" }
       if(d){paying=false;showErr("txErr",d);renderSteps();return}
       paying=false; shotsAdd(h,orderRef);
-      paid=true; sheetStep=3; pushNav(); renderCart();
+      paid=true; draftClear(); sheetStep=3; pushNav(); renderCart();
       $("saveNote").textContent="";
       uploadErr = "";
-      moRemember(); var moRef = orderRef; prepShare(moRef);
+      moRemember(); var moRef = orderRef;
       saveOrder().then(function(ok){ if(ok) moMark(moRef); if(DB) $("saveNote").textContent = (ok ? (uploadErr ? "Commande enregistrée, mais capture non envoyée : " : "Commande enregistrée.") : "Enregistrement en ligne impossible : envoyez bien la commande sur WhatsApp. ") + (uploadErr && (!ok || true) ? " ["+uploadErr+"]" : "") });
     });
     return }
   if(t.id==="nextBtn"){ var ne=orderError(); if(ne){showErr("err",ne);focusBad();return} showErr("err",""); sheetStep=2; pushNav(); renderCart(); return }
-  if(t.id==="openCart"){openSheet();return}
+  if(t.id==="openCart"||t.id==="resGo"||t.id==="moResume"){openSheet();return}
+  if(t.id==="resNo"){resumeOn=false;paintResume();return}
   if(t.id==="closeCart"){closeSheet();return}
-  if(t.dataset.rm){cart.splice(+t.dataset.rm,1);payClicked=false;paid=false;orderSaved=false;resetShot();sheetStep=1;updateBar();renderCart();closeSheet();toast("Commande retirée");return}
+  if(t.dataset.rm){cart.splice(+t.dataset.rm,1);payClicked=false;paid=false;orderSaved=false;resetShot();sheetStep=1;draftClear();resumeOn=false;updateBar();renderCart();closeSheet();toast("Commande retirée");return}
   if(t.dataset.q){var i=+t.dataset.i;cart[i].qty+=+t.dataset.q;if(cart[i].qty<1)cart.splice(i,1);updateBar();renderCart();return}
   if(t.dataset.p){payChoice=t.dataset.p;renderCart();return}
-  if(t.id==="shareBtn"){
-    if(!shareFiles){toast("Préparation en cours, réessayez");return}
-    var nav=navigator;
-    nav.share({files:shareFiles,title:"Commande "+orderRef+" · K-Bine CI",text:"Commande "+orderRef+" : capture de mon paiement Wave, puis ma facture."})
-      .catch(function(er){ if(er && er.name!=="AbortError") toast("Partage impossible : utilisez le lien WhatsApp ci-dessous") });
-    return }
   if(t.id==="send"){
     var er2 = orderError();
     if(er2){e.preventDefault();showErr("err",er2);focusBad();return}
@@ -1128,23 +1186,6 @@ $("sheet").addEventListener("click",function(e){if(e.target===this)closeSheet()}
 $("num").addEventListener("input",function(){renderInvoice();renderSteps();buildLink()});
 $("email").addEventListener("input",function(){renderInvoice();renderSteps();buildLink()});
 $("cname").addEventListener("input",function(){renderInvoice();renderSteps();buildLink()});
-/* Prépare, une fois le paiement déclaré, les 2 fichiers à partager : 1) la capture Wave, 2) la facture en image */
-function prepShare(ref){
-  shareFiles = null;
-  try{
-    if(typeof navigator.share!=="function" || typeof navigator.canShare!=="function" || !shot) return;
-    var o=null; moLoad().forEach(function(x){if(x.ref===ref)o=x}); if(!o) return;
-    var shotCopy = shot;
-    moInvoiceBlob(o).then(function(b){
-      if(!b || orderRef!==ref) return;
-      var ext=({"image/png":"png","image/webp":"webp","image/gif":"gif"})[shotCopy.type]||"jpg";
-      var f1=new File([shotCopy],"capture-paiement-"+ref+"."+ext,{type:shotCopy.type||"image/jpeg"});
-      var f2=new File([b],"facture-"+ref+".png",{type:"image/png"});
-      var list=[f1,f2];
-      if(navigator.canShare({files:list})){ shareFiles=list; renderSteps() }
-    }).catch(function(){});
-  }catch(e){}
-}
 $("fabShare").addEventListener("click",function(){
   var url = location.href.split("#")[0];
   var text = "K-Bine CI : pass internet, pass appels et transfert d’unité Orange, MTN et Moov. Paiement avec Wave.";
@@ -1187,6 +1228,16 @@ window.addEventListener("popstate",function(e){
   applySnap(st);
   if(moGoFlag){moGoFlag=false;screen="orders";renderTabs();renderView();window.scrollTo(0,0);pushNav()}
 });
+document.addEventListener("input",function(e){
+  var id=e.target&&e.target.id; if(id==="cname"||id==="num"||id==="email") draftSave();
+});
+(function(){
+  var d=draftLoad(); if(!d) return;
+  if(moLoad().some(function(o){return o.ref===d.ref})){draftClear();return}
+  draftRestore(d); resumeOn=true; paintResume();
+  /* Paiement Wave lancé il y a peu : on rouvre directement l'étape où ajouter la capture */
+  if(d.payClicked && Date.now()-d.t<3*3600*1000){ openSheet(); toast("Commande retrouvée : ajoutez votre capture") }
+})();
 document.addEventListener("keydown",function(e){
   if(e.key==="Enter"&&e.target&&e.target.id==="num"){e.preventDefault();var nb=$("nextBtn");if(!nb.hidden&&!nb.classList.contains("off"))nb.click()}
 });
